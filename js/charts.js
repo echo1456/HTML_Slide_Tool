@@ -26,13 +26,180 @@ function getDefaultChartData(type) {
     colWidths: [], rowHeights: {}, cellStyles: {}
   };
 }
+function sanitizeChartCssColor(raw, fallback) {
+  const s = String(raw || '').trim();
+  if (!s) return fallback || '';
+  if (/["'<>\\;{}()]/.test(s)) {
+    // Allow strictly validated rgb/rgba/hsl/hsla/var/color-mix functional colors only
+    const safeFunc = /^(?:rgba?|hsla?)\(\s*\d{1,3}(?:\.\d+)?%?\s*(?:,\s*\d{1,3}(?:\.\d+)?%?\s*){2,3}\)$|^var\(--[a-zA-Z0-9-]+(?:\s*,\s*#[0-9a-fA-F]{3,8})?\)$|^color-mix\(in srgb,\s*var\(--[a-zA-Z0-9-]+,\s*#[0-9a-fA-F]{3,8}\)\s*\d{1,3}%,\s*#[0-9a-fA-F]{3,8}\)$/i;
+    if (safeFunc.test(s) && !/url\s*\(|expression\s*\(|javascript:/i.test(s)) return s;
+    return fallback || '';
+  }
+  if (/^#[0-9a-fA-F]{3,8}$/.test(s) || /^transparent$/i.test(s)) return s;
+  return fallback || '';
+}
+
+function sanitizeChartPadding(raw) {
+  const s = String(raw || '').trim();
+  return /^\d{1,2}px(?:\s+\d{1,2}px){0,3}$/.test(s) ? s : '7px 10px';
+}
+
+function sanitizeChartBorderStyle(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  return ['solid', 'dashed', 'dotted', 'double', 'none'].includes(s) ? s : 'solid';
+}
+
+function sanitizeChartAlign(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  return ['left', 'center', 'right'].includes(s) ? s : '';
+}
+
+function sanitizeChartDataObject(raw) {
+  const validTypes = ['bar-v', 'bar-h', 'line', 'donut', 'kpi', 'table'];
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const type = validTypes.includes(src.type) ? src.type : 'bar-v';
+  const def = getDefaultChartData(type);
+
+  const sanitizeItems = (arr) => (Array.isArray(arr) ? arr.slice(0, 40) : def.items).map((it, idx) => {
+    const o = (it && typeof it === 'object') ? it : {};
+    const numV = Number(o.value);
+    return {
+      label: String(o.label ?? `항목 ${idx + 1}`).slice(0, 120),
+      value: Number.isFinite(numV) ? numV : 0,
+      sub: String(o.sub ?? '').slice(0, 120),
+      color: sanitizeChartCssColor(o.color, DEFAULT_CHART_PALETTE[idx % DEFAULT_CHART_PALETTE.length])
+    };
+  });
+
+  const cleanCellStyles = {};
+  if (src.cellStyles && typeof src.cellStyles === 'object' && !Array.isArray(src.cellStyles)) {
+    Object.keys(src.cellStyles).forEach(k => {
+      if (!/^(?:th-\d+|td-\d+-\d+|kpi-\d+)$/.test(k)) return;
+      const st = src.cellStyles[k];
+      if (!st || typeof st !== 'object') return;
+      const outSt = {};
+      const bg = sanitizeChartCssColor(st.bg, '');
+      const col = sanitizeChartCssColor(st.color, '');
+      if (bg) outSt.bg = bg;
+      if (col) outSt.color = col;
+      if (st.fontSize !== undefined && Number.isFinite(Number(st.fontSize))) {
+        outSt.fontSize = Math.max(8, Math.min(72, Math.round(Number(st.fontSize))));
+      }
+      if (st.width !== undefined && Number.isFinite(Number(st.width))) {
+        outSt.width = Math.max(24, Math.min(1200, Math.round(Number(st.width))));
+      }
+      if (st.height !== undefined && Number.isFinite(Number(st.height))) {
+        outSt.height = Math.max(20, Math.min(800, Math.round(Number(st.height))));
+      }
+      if (Object.keys(outSt).length > 0) cleanCellStyles[k] = outSt;
+    });
+  }
+
+  const cleanColAligns = {};
+  if (src.colAligns && typeof src.colAligns === 'object' && !Array.isArray(src.colAligns)) {
+    Object.keys(src.colAligns).forEach(k => {
+      if (!/^\d{1,2}$/.test(k)) return;
+      const al = sanitizeChartAlign(src.colAligns[k]);
+      if (al) cleanColAligns[k] = al;
+    });
+  }
+
+  const cleanRowHeights = {};
+  if (src.rowHeights && typeof src.rowHeights === 'object' && !Array.isArray(src.rowHeights)) {
+    Object.keys(src.rowHeights).forEach(k => {
+      if (k !== 'header' && !/^\d{1,3}$/.test(k)) return;
+      const h = Number(src.rowHeights[k]);
+      if (Number.isFinite(h) && h > 0) cleanRowHeights[k] = Math.max(20, Math.min(800, Math.round(h)));
+    });
+  }
+
+  const cleanMerges = {};
+  if (src.merges && typeof src.merges === 'object' && !Array.isArray(src.merges)) {
+    Object.keys(src.merges).forEach(k => {
+      if (!/^(?:th-\d+|td-\d+-\d+)$/.test(k)) return;
+      const m = src.merges[k];
+      if (m && typeof m === 'object') {
+        cleanMerges[k] = {
+          colspan: Math.max(1, Math.min(20, parseInt(m.colspan, 10) || 1)),
+          rowspan: Math.max(1, Math.min(40, parseInt(m.rowspan, 10) || 1))
+        };
+      }
+    });
+  }
+
+  const cleanHidden = {};
+  if (src.hiddenCells && typeof src.hiddenCells === 'object' && !Array.isArray(src.hiddenCells)) {
+    Object.keys(src.hiddenCells).forEach(k => {
+      if (/^(?:th-\d+|td-\d+-\d+)$/.test(k) && src.hiddenCells[k]) cleanHidden[k] = true;
+    });
+  }
+
+  const tbSrc = (src.tableBorder && typeof src.tableBorder === 'object') ? src.tableBorder : {};
+  const cleanOut = {
+    type,
+    title: String(src.title ?? def.title).slice(0, 200),
+    syncAccent: src.syncAccent !== undefined ? Boolean(src.syncAccent) : true,
+    valuePrefix: String(src.valuePrefix ?? '').slice(0, 20),
+    valueSuffix: String(src.valueSuffix ?? '').slice(0, 20),
+    legendPosition: ['none', 'right', 'bottom', 'top'].includes(src.legendPosition) ? src.legendPosition : (type === 'donut' ? 'right' : 'none'),
+    showHeaderRow: src.showHeaderRow !== false,
+    highlightFirstCol: Boolean(src.highlightFirstCol),
+    zebraStriping: src.zebraStriping !== false,
+    cellPadding: sanitizeChartPadding(src.cellPadding),
+    colAligns: cleanColAligns,
+    tableBorder: {
+      style: sanitizeChartBorderStyle(tbSrc.style),
+      width: Math.max(0, Math.min(6, Number(tbSrc.width ?? 1) || 0)),
+      color: sanitizeChartCssColor(tbSrc.color, '#E2E4E9')
+    },
+    merges: cleanMerges,
+    hiddenCells: cleanHidden,
+    summaryRowIndices: Array.isArray(src.summaryRowIndices)
+      ? src.summaryRowIndices.map(n => parseInt(n, 10)).filter(n => Number.isFinite(n) && n >= 0 && n < 200)
+      : [],
+    items: sanitizeItems(src.items),
+    tableHeaders: (Array.isArray(src.tableHeaders) ? src.tableHeaders.slice(0, 20) : def.tableHeaders).map(h => String(h ?? '').slice(0, 200)),
+    tableRows: (Array.isArray(src.tableRows) ? src.tableRows.slice(0, 100) : def.tableRows).map(row =>
+      (Array.isArray(row) ? row.slice(0, 20) : []).map(cell => String(cell ?? '').slice(0, 600))
+    ),
+    colWidths: Array.isArray(src.colWidths)
+      ? src.colWidths.slice(0, 20).map(w => (Number.isFinite(Number(w)) && Number(w) > 0) ? Math.max(24, Math.min(1200, Math.round(Number(w)))) : 0)
+      : [],
+    rowHeights: cleanRowHeights,
+    cellStyles: cleanCellStyles
+  };
+
+  if (Number.isFinite(Number(src.titleFontSize)) && Number(src.titleFontSize) > 0) {
+    cleanOut.titleFontSize = Math.max(10, Math.min(64, Math.round(Number(src.titleFontSize))));
+  }
+  if (Number.isFinite(Number(src.tableFontSize)) && Number(src.tableFontSize) > 0) {
+    cleanOut.tableFontSize = Math.max(8, Math.min(48, Math.round(Number(src.tableFontSize))));
+  }
+  if (Number.isFinite(Number(src.donutSize)) && Number(src.donutSize) > 0) {
+    cleanOut.donutSize = Math.max(80, Math.min(360, Math.round(Number(src.donutSize))));
+  }
+  if (Number.isFinite(Number(src.donutThickness)) && Number(src.donutThickness) > 0) {
+    cleanOut.donutThickness = Math.max(6, Math.min(30, Math.round(Number(src.donutThickness))));
+  }
+  if (src.scenariosEnabled && Array.isArray(src.scenarios)) {
+    cleanOut.scenariosEnabled = true;
+    cleanOut.activeScenarioIdx = Math.max(0, Math.min(src.scenarios.length - 1, parseInt(src.activeScenarioIdx, 10) || 0));
+    cleanOut.scenarios = src.scenarios.slice(0, 8).map((sc, sIdx) => ({
+      name: String((sc && sc.name) || `안 ${sIdx + 1}`).slice(0, 30),
+      items: sanitizeItems(sc && sc.items)
+    }));
+  }
+  return cleanOut;
+}
+
 function resolveChartItemColor(data, idx) {
   if (data.syncAccent) {
     if (idx === 0) return 'var(--accent-color, #0055FF)';
     const shades = ['0.78', '0.56', '0.38', '0.24', '0.16'];
     return `color-mix(in srgb, var(--accent-color, #0055FF) ${Math.round(Number(shades[idx % shades.length]) * 100)}%, #111111)`;
   }
-  return (data.items[idx] && data.items[idx].color) || DEFAULT_CHART_PALETTE[idx % DEFAULT_CHART_PALETTE.length];
+  const fallback = DEFAULT_CHART_PALETTE[idx % DEFAULT_CHART_PALETTE.length];
+  return sanitizeChartCssColor(data.items[idx] && data.items[idx].color, fallback) || fallback;
 }
 function formatChartValueDisplay(rawVal, data) {
   const pre = escapeAttr((data && data.valuePrefix) || ''), suf = escapeAttr((data && data.valueSuffix) || '');
@@ -49,14 +216,18 @@ function buildChartLegendHtml(data, editableAttr) {
 function formatTableCellHtml(rawText) { return escapeAttr(rawText).replace(/\r?\n/g, '<br>'); }
 function extractEditableCellText(el) { const c = el.cloneNode(true); c.querySelectorAll('.table-col-resizer, .table-row-resizer').forEach(r => r.remove()); c.querySelectorAll('br').forEach(br => br.replaceWith('\n')); return c.textContent.trim(); }
 function buildCellInlineStyle(data, cellKey, defaultBg, colIdx, rowKey, isFirstColHighlight) {
-  const cs = (data.cellStyles && data.cellStyles[cellKey]) || {}, bg = cs.bg || defaultBg || '', color = cs.color || '';
+  const cs = (data.cellStyles && data.cellStyles[cellKey]) || {};
+  const bg = sanitizeChartCssColor(cs.bg, '') || sanitizeChartCssColor(defaultBg, '');
+  const color = sanitizeChartCssColor(cs.color, '');
   const colW = (Array.isArray(data.colWidths) && colIdx !== undefined && data.colWidths[colIdx]) ? Number(data.colWidths[colIdx]) : (cs.width ? Number(cs.width) : 0);
   const rowH = (data.rowHeights && rowKey !== undefined && data.rowHeights[rowKey]) ? Number(data.rowHeights[rowKey]) : (cs.height ? Number(cs.height) : 0);
-  const tb = data.tableBorder || { style: 'solid', width: 1, color: '#E2E4E9' }, bStyle = tb.style || 'solid', bWidth = Math.max(0, Math.min(6, Number(tb.width ?? 1)));
-  const bColor = /^#[0-9a-fA-F]{3,8}$/.test(tb.color || '') ? tb.color : '#E2E4E9';
+  const tb = data.tableBorder || { style: 'solid', width: 1, color: '#E2E4E9' };
+  const bStyle = sanitizeChartBorderStyle(tb.style);
+  const bWidth = Math.max(0, Math.min(6, Number(tb.width ?? 1)));
+  const bColor = sanitizeChartCssColor(tb.color, '#E2E4E9') || '#E2E4E9';
   const borderCss = (bStyle === 'none' || bWidth === 0) ? 'border: none;' : `border: ${bWidth}px ${bStyle} ${bColor};`;
-  const padCss = data.cellPadding ? `padding: ${data.cellPadding};` : '';
-  const alignVal = (data.colAligns && colIdx !== undefined && data.colAligns[String(colIdx)]) || '';
+  const padCss = data.cellPadding ? `padding: ${sanitizeChartPadding(data.cellPadding)};` : '';
+  const alignVal = sanitizeChartAlign((data.colAligns && colIdx !== undefined && data.colAligns[String(colIdx)]) || '');
   let out = `${borderCss}${padCss}${alignVal ? `text-align: ${alignVal};` : ''}${isFirstColHighlight ? 'font-weight: 800;' : ''}`;
   if (bg) out += `background-color: ${bg} !important;`; else if (isFirstColHighlight) out += `background-color: rgba(0, 85, 255, 0.06);`;
   const fSize = Number(cs.fontSize || data.tableFontSize || 0);
@@ -178,14 +349,7 @@ function getSelectedChartWidget() {
 function readChartData(widget) {
   try {
     const p = JSON.parse(widget.getAttribute('data-chart-json') || '{}');
-    if (!p.cellStyles) p.cellStyles = {}; if (!Array.isArray(p.colWidths)) p.colWidths = [];
-    if (!p.rowHeights || typeof p.rowHeights !== 'object') p.rowHeights = {}; if (!p.colAligns || typeof p.colAligns !== 'object') p.colAligns = {};
-    if (!p.merges || typeof p.merges !== 'object') p.merges = {}; if (!p.hiddenCells || typeof p.hiddenCells !== 'object') p.hiddenCells = {};
-    if (!Array.isArray(p.summaryRowIndices)) p.summaryRowIndices = []; if (!p.tableBorder) p.tableBorder = { style: 'solid', width: 1, color: '#E2E4E9' };
-    if (p.showHeaderRow === undefined) p.showHeaderRow = true; if (p.zebraStriping === undefined) p.zebraStriping = true;
-    if (p.valuePrefix === undefined) p.valuePrefix = ''; if (p.valueSuffix === undefined) p.valueSuffix = '';
-    if (!p.legendPosition) p.legendPosition = p.type === 'donut' ? 'right' : 'none';
-    return p;
+    return sanitizeChartDataObject(p);
   } catch (e) { return getDefaultChartData('bar-v'); }
 }
 function isChartMutationLocked(widget, notify) {

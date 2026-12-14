@@ -1208,6 +1208,7 @@ function isSafeInlineStatement(stmt) {
     /^openYouTubePopupPlayer\(this(?:,\s*true)?\)$/,
     /^uploadBeforeAfterImage\(this,\s*'(?:before|after)'\)$/,
     /^resetBeforeAfterSplit\(this\)$/,
+    /^toggleBeforeAfterFillCard\(this\)$/,
     /^uploadHotspotBaseImage\(this\)$/,
     /^addHotspotPin\(this\)$/,
     /^deleteActiveHotspotPin\(this\)$/,
@@ -1382,6 +1383,21 @@ function sanitizeImportedStageHtml(rawHtml) {
         const cleanNotes = val.replace(/[<>]/g, '').slice(0, 4000);
         if (cleanNotes) el.setAttribute(attr.name, cleanNotes);
         else el.removeAttribute(attr.name);
+        return;
+      }
+      if (name === 'data-chart-json') {
+        try {
+          const parsedChart = JSON.parse(val);
+          if (typeof sanitizeChartDataObject === 'function') {
+            el.setAttribute(attr.name, JSON.stringify(sanitizeChartDataObject(parsedChart)));
+          } else {
+            // Strict fallback if charts.js is unavailable
+            if (!parsedChart || typeof parsedChart !== 'object' || Array.isArray(parsedChart)) throw new Error('bad chart json');
+            el.setAttribute(attr.name, JSON.stringify(parsedChart));
+          }
+        } catch (chartErr) {
+          el.removeAttribute(attr.name);
+        }
         return;
       }
       if (name === 'data-slide-comments') {
@@ -2577,4 +2593,82 @@ function initPresetLibraryListeners() {
       showToast('유효한 프리셋 라이브러리 JSON 파일이 아닙니다.');
     }
   });
+}
+
+
+/* ==================== PUBLIC PC PRIVACY: FULL LOCAL BROWSER DATA WIPE (v5.9.0) ==================== */
+async function wipeAllLocalBrowserData(skipConfirm) {
+  if (!skipConfirm && typeof window.confirm === 'function') {
+    const ok = window.confirm(
+      '이 브라우저에 저장된 모든 로컬 데이터(작업함 프로젝트, 자동 저장 기록, 내 프리셋 라이브러리, 커스텀 브랜드 키트, 클립보드, UI 설정)를 영구 삭제합니다.\n\n공용 PC 사용 후 개인 발표자료 잔류를 방지할 때 사용하세요. 계속할까요?'
+    );
+    if (!ok) return false;
+  }
+
+  // 1. Clear all 3 IndexedDB stores safely
+  const dbTargets = [
+    { name: IDB_WORKSPACE_NAME, store: IDB_WORKSPACE_STORE },
+    { name: AUTOSAVE_DB_NAME, store: AUTOSAVE_STORE_NAME },
+    { name: IDB_PRESET_LIB_NAME, store: IDB_PRESET_LIB_STORE }
+  ];
+  for (let i = 0; i < dbTargets.length; i++) {
+    const tgt = dbTargets[i];
+    try {
+      if (window.indexedDB) {
+        await new Promise((resolve) => {
+          const req = indexedDB.open(tgt.name, 1);
+          req.onsuccess = (e) => {
+            const db = e.target.result;
+            try {
+              if (db.objectStoreNames.contains(tgt.store)) {
+                const tx = db.transaction(tgt.store, 'readwrite');
+                tx.objectStore(tgt.store).clear();
+                tx.oncomplete = () => { db.close(); resolve(); };
+                tx.onerror = () => { db.close(); resolve(); };
+              } else {
+                db.close();
+                resolve();
+              }
+            } catch (txErr) {
+              try { db.close(); } catch (cErr) {}
+              resolve();
+            }
+          };
+          req.onerror = () => resolve();
+          req.onblocked = () => resolve();
+        });
+      }
+    } catch (e) {}
+  }
+
+  // 2. Remove all app localStorage keys
+  const lsKeys = [
+    STORAGE_KEY_PROJECTS,
+    LEGACY_STORAGE_KEY_PROJECTS,
+    STORAGE_KEY_PRESET_LIB,
+    ONBOARDING_SEEN_KEY,
+    'ppt_studio_shared_clipboard_v1',
+    'ppt_studio_img_compress_preset_v1',
+    'ppt_presenter_layout_v1',
+    'ppt_studio_dock_mode_v1',
+    'ppt_studio_docked_width_v1',
+    'html_slide_tool_lang_v1',
+    'html_slide_tool_custom_brand_kit_v1'
+  ];
+  lsKeys.forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+
+  // 3. Reset in-memory caches & UI
+  __workspaceProjectsCache = {};
+  __presetLibraryCache = {};
+  activeWorkspaceProjectId = null;
+  window.__pendingAutoSaveRecord = null;
+  window.__pendingPrevAutoSaveRecord = null;
+  window.__pptElementClipboard = [];
+  window.__pptInternalClipboardPlain = '';
+  if (typeof clearActiveNativeFileHandle === 'function') clearActiveNativeFileHandle();
+  renderSavedProjectsList();
+  renderPresetLibraryModal();
+  if (typeof renderAutoSaveRecoveryBannerState === 'function') renderAutoSaveRecoveryBannerState();
+  showToast('🔒 이 브라우저의 모든 작업함·자동저장·프리셋 로컬 데이터가 완전히 삭제되었습니다.');
+  return true;
 }

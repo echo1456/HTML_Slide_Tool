@@ -109,6 +109,65 @@ function collectLiveInlinedAssets() {
   return { css: cssMap, js: jsMap };
 }
 
+const __SHA256_K = [
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+];
+function computeSha256Base64Sync(str) {
+  const utf8 = (typeof TextEncoder !== 'undefined')
+    ? new TextEncoder().encode(String(str || ''))
+    : (() => {
+        const s = unescape(encodeURIComponent(String(str || '')));
+        const a = new Uint8Array(s.length);
+        for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+        return a;
+      })();
+  const bitLen = utf8.length * 8;
+  const padLen = ((utf8.length + 9 + 63) & ~63);
+  const buf = new Uint8Array(padLen);
+  buf.set(utf8);
+  buf[utf8.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(padLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const w = new Int32Array(64);
+  for (let off = 0; off < padLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getInt32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ ((~e) & g);
+      const t1 = (h + S1 + ch + __SHA256_K[i] + w[i]) | 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+    h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
+  }
+  const out = new Uint8Array(32);
+  const ov = new DataView(out.buffer);
+  [h0, h1, h2, h3, h4, h5, h6, h7].forEach((hv, idx) => ov.setInt32(idx * 4, hv, false));
+  let bin = '';
+  for (let i = 0; i < 32; i++) bin += String.fromCharCode(out[i]);
+  return btoa(bin);
+}
+
 function inlineAssetsForStandaloneHTML(clonedRoot, presentationOnly) {
   const staticBundle = window.PPT_STANDALONE_BUNDLE || { css: {}, js: {} };
   const liveBundle = collectLiveInlinedAssets();
@@ -159,6 +218,19 @@ function inlineAssetsForStandaloneHTML(clonedRoot, presentationOnly) {
       inlineScr.textContent = '\n' + code.replace(/<\/script>/gi, '<\\/script>') + '\n'; scr.replaceWith(inlineScr);
     }
   });
+  // Update <meta http-equiv="Content-Security-Policy"> script-src with exact SHA-256 hashes of every inlined <script>
+  const cspMeta = clonedRoot.querySelector('meta[http-equiv="Content-Security-Policy"]');
+  if (cspMeta) {
+    const hashes = [];
+    clonedRoot.querySelectorAll('script:not([src])').forEach(sEl => {
+      const txt = sEl.textContent || '';
+      if (txt) hashes.push(`'sha256-${computeSha256Base64Sync(txt)}'`);
+    });
+    const curCsp = cspMeta.getAttribute('content') || '';
+    if (hashes.length > 0 && /script-src\s+[^;]+/i.test(curCsp)) {
+      cspMeta.setAttribute('content', curCsp.replace(/script-src\s+[^;]+/i, `script-src 'self' ${hashes.join(' ')}`));
+    }
+  }
 }
 function buildSerializedStandaloneHTML(presentationOnly) {
   const isReadOnly = Boolean(presentationOnly), wasEditing = isEditMode, savedSlideIndex = currentSlide;
@@ -242,6 +314,10 @@ function buildSerializedStandaloneHTML(presentationOnly) {
     clonedRoot.querySelectorAll('.card-edit-controls, .img-edit-overlay, .sub-box-del-btn, .card-media-controls, .embed-widget-drag-bar, .ppt-slide-comment-badge, .iw-edit-bar, .ppt-audio-widget button, .yt-local-hint-bar').forEach(el => el.remove());
     clonedRoot.querySelectorAll('button[onclick*="openSaveModal"], button[data-on-click*="openSaveModal"], button[onclick*="toggleShortcutsHelpModal"], button[data-on-click*="toggleShortcutsHelpModal"], button[onclick*="openSlideCommentsPanel"], button[data-on-click*="openSlideCommentsPanel"]').forEach(btn => btn.remove());
     clonedRoot.querySelectorAll('[data-slide-comments]').forEach(s => s.removeAttribute('data-slide-comments'));
+    const stripNotesChk = document.getElementById('stripSpeakerNotesOnExportChk');
+    if (!stripNotesChk || stripNotesChk.checked) {
+      clonedRoot.querySelectorAll('[data-speaker-notes]').forEach(s => s.removeAttribute('data-speaker-notes'));
+    }
   }
   if (typeof rewriteVideoSrcForExport === 'function') rewriteVideoSrcForExport(clonedRoot);
   inlineAssetsForStandaloneHTML(clonedRoot, isReadOnly);
@@ -1456,6 +1532,10 @@ async function exportSlideOrElementAsImage(scope, format) {
 }
 
 async function extractZipEntriesFromBuffer(arrayBuffer) {
+  const MAX_ZIP_ENTRIES = 500;
+  const MAX_SINGLE_ENTRY_BYTES = 50 * 1024 * 1024;
+  const MAX_TOTAL_UNCOMPRESSED_BYTES = 150 * 1024 * 1024;
+
   const bytes = new Uint8Array(arrayBuffer);
   const view = new DataView(arrayBuffer);
   const decoder = new TextDecoder('utf-8');
@@ -1466,12 +1546,17 @@ async function extractZipEntriesFromBuffer(arrayBuffer) {
   if (eocdOffset === -1) throw new Error('Invalid ZIP/PPTX archive');
   const cdOffset = view.getUint32(eocdOffset + 16, true);
   const totalEntries = view.getUint16(eocdOffset + 10, true);
+  if (totalEntries > MAX_ZIP_ENTRIES) {
+    throw new Error(`ZIP 항목 수가 보안 상한(${MAX_ZIP_ENTRIES}개)을 초과했습니다.`);
+  }
   const map = new Map();
   let ptr = cdOffset;
+  let totalDecodedBytes = 0;
   for (let idx = 0; idx < totalEntries; idx++) {
     if (ptr + 46 > bytes.length || view.getUint32(ptr, true) !== 0x02014b50) break;
     const method = view.getUint16(ptr + 10, true);
     const compSize = view.getUint32(ptr + 20, true);
+    const uncompSize = view.getUint32(ptr + 24, true);
     const nameLen = view.getUint16(ptr + 28, true);
     const extraLen = view.getUint16(ptr + 30, true);
     const commentLen = view.getUint16(ptr + 32, true);
@@ -1479,21 +1564,51 @@ async function extractZipEntriesFromBuffer(arrayBuffer) {
     const entryName = decoder.decode(bytes.slice(ptr + 46, ptr + 46 + nameLen));
     ptr += 46 + nameLen + extraLen + commentLen;
 
+    // Reject path traversal & oversized declared entries (Zip Bomb defense)
+    if (entryName.startsWith('/') || entryName.includes('\\') || entryName.split('/').includes('..')) continue;
+    if (uncompSize > MAX_SINGLE_ENTRY_BYTES || (totalDecodedBytes + uncompSize) > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new Error('ZIP 압축 해제 용량이 보안 상한(150MB)을 초과했습니다.');
+    }
+
     if (localOffset + 30 <= bytes.length && view.getUint32(localOffset, true) === 0x04034b50) {
       const lNameLen = view.getUint16(localOffset + 26, true);
       const lExtraLen = view.getUint16(localOffset + 28, true);
       const dataStart = localOffset + 30 + lNameLen + lExtraLen;
       if (entryName.endsWith('/')) continue;
+      if (dataStart + compSize > bytes.length) continue;
       const compBytes = bytes.slice(dataStart, dataStart + compSize);
       if (method === 0) {
+        if (compBytes.length > MAX_SINGLE_ENTRY_BYTES || (totalDecodedBytes + compBytes.length) > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+          throw new Error('ZIP 압축 해제 용량이 보안 상한(150MB)을 초과했습니다.');
+        }
+        totalDecodedBytes += compBytes.length;
         map.set(entryName, compBytes);
       } else if (method === 8 && typeof DecompressionStream === 'function') {
         if (compBytes.length === 0) { map.set(entryName, new Uint8Array(0)); continue; }
         try {
           const stream = new Blob([compBytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-          const outBuf = await new Response(stream).arrayBuffer();
-          map.set(entryName, new Uint8Array(outBuf));
+          const reader = stream.getReader();
+          const chunks = [];
+          let entryLen = 0;
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value) {
+              entryLen += value.byteLength;
+              if (entryLen > MAX_SINGLE_ENTRY_BYTES || (totalDecodedBytes + entryLen) > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+                try { await reader.cancel(); } catch (ce) {}
+                throw new Error('ZIP 압축 해제 용량이 보안 상한(150MB)을 초과했습니다.');
+              }
+              chunks.push(value);
+            }
+          }
+          const merged = new Uint8Array(entryLen);
+          let pos = 0;
+          chunks.forEach(c => { merged.set(c, pos); pos += c.byteLength; });
+          totalDecodedBytes += entryLen;
+          map.set(entryName, merged);
         } catch (entryErr) {
+          if (entryErr && String(entryErr.message || '').includes('보안 상한')) throw entryErr;
           console.warn('[HTML Slide Tool] ZIP 항목 압축 해제 건너뜀:', entryName, entryErr);
         }
       }

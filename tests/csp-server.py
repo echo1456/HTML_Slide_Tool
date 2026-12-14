@@ -16,7 +16,10 @@ STRICT_CSP_HEADER = (
     "frame-src https:; "
     "connect-src 'self' https:; "
     "worker-src 'self'; "
-    "manifest-src 'self';"
+    "manifest-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'none';"
 )
 
 

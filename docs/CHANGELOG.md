@@ -1,5 +1,26 @@
 # Changelog
 
+## [v5.9.0] - 2026-12-14 — 사이버 보안 하드닝 & 프라이버시 보호 릴리즈 (`data-chart-json` DOM-XSS 차단 · Meta Strict-CSP + SHA-256 해시 · Zip Bomb 방어 · 공용 PC 데이터 삭제)
+
+### Security & Privacy Hardening
+- **[P0] `data-chart-json` 2차 렌더링 우회 Stored DOM-XSS 원천 차단 (`js/charts.js`, `js/storage.js`)**:
+  - `sanitizeChartCssColor()`, `sanitizeChartPadding()`, `sanitizeChartBorderStyle()`, `sanitizeChartAlign()`, `sanitizeChartDataObject()` 화이트리스트 정화 엔진을 신설해 `sanitizeImportedStageHtml()`과 `readChartData()`/`buildCellInlineStyle()`/`resolveChartItemColor()`에서 모든 차트·표 속성을 이중 검증.
+  - 악성 `.json`/`.html`/`.zip` 파일에 포함된 `data-chart-json` 내부 CSS 탈출 및 `onerror=` 인젝션 시도를 100% 무력화.
+- **[P0] 배포본 `<meta http-equiv="Content-Security-Policy">` 전면 적용 및 단독 HTML SHA-256 스크립트 해시 자동 생성 (`index.html`, `build.py`, `js/export.js`, `tests/csp-server.py`)**:
+  - GitHub Pages 및 로컬 실행 환경에서도 브라우저 2차 방어선이 동작하도록 `index.html`에 Strict-CSP(`script-src 'self'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'none'`) 및 `Referrer-Policy` 메타 태그 추가.
+  - `build.py`와 `js/export.js`(`computeSha256Base64Sync`)가 단독 HTML 빌드·내보내기 시 인라인된 모든 `<script>` 블록의 정확한 `'sha256-...'` 해시를 자동 산출해 `<meta CSP>`에 반영(오프라인 `file:///` 환경에서도 정상 실행되며 주입 스크립트는 전면 차단).
+- **[P1] ZIP/PPTX Zip Bomb DoS 및 경로 탐색(`..`) 방어 + 50:50 위젯 허용 목록 복구 (`js/export.js`, `js/storage.js`)**:
+  - `extractZipEntriesFromBuffer()`에 최대 500개 엔트리 · 단일 50MB · 누적 150MB 실시간 스트리밍 해제 상한 및 경로 탐색 차단을 적용.
+  - `isSafeInlineStatement()`에 `toggleBeforeAfterFillCard(this)`를 추가해 50:50 풀블리드 위젯이 포함된 프로젝트 재불러오기 시 버튼 핸들러가 유지되도록 수정.
+- **[P1] 프라이버시 보호 UI 2종 신설 (`index.html`, `js/export.js`, `js/storage.js`)**:
+  - 발표 전용 HTML 내보내기 시 발표자 노트(`data-speaker-notes`)를 기본 제외하는 체크박스(`#stripSpeakerNotesOnExportChk`) 추가.
+  - 작업함 섹션에 이 브라우저의 IndexedDB 3종(작업함·자동저장·프리셋)과 앱 `localStorage` 키를 일괄 삭제하는 **`🔒 공용PC 데이터 삭제`**(`wipeAllLocalBrowserData()`) 버튼 신설.
+- **[P2] 공급망·CI 보안 강화 (`.github/workflows/ci.yml`, `index.html`, `build.py`)**:
+  - `ci.yml`에 최소 권한(`permissions: contents: read`) 명시, Pretendard 폰트 CDN을 불변 태그(`@v1.3.9`) 및 `crossorigin="anonymous" referrerpolicy="no-referrer"`로 고정, `build.py` 하드코딩 경로 제거.
+- **[Testing] Playwright Chromium E2E `Test 36` 신설 (`tests/stress-and-compat.spec.mjs`)**: 총 36개 CI E2E 스위트로 `data-chart-json` XSS 차단, WebCrypto SHA-256 해시 일치, Zip Bomb 차단, 발표자 노트 제거, 50:50 허용 목록, 공용 PC 데이터 삭제를 영구 검증.
+
+---
+
 ## [v5.8.9] - 2026-11-28 — 플로팅 카드 스튜디오 내부 `⤢ 카드 채우기` 및 위젯 버튼 클릭 미작동 근본 수정
 
 ### Fixed

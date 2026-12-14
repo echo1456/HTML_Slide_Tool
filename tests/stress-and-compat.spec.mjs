@@ -2117,4 +2117,90 @@ test.describe('HTML Slide Tool — Extended CI Suite (Real Pointer, Stress, Deep
       slides[2].removeAttribute('data-slide-locked');
     });
   });
+
+  test('36. v5.9.0 Security & Privacy Hardening (data-chart-json DOM-XSS Neutralization, Meta Strict-CSP & Standalone SHA-256 Script Hashes, Zip Bomb Cap, 50:50 Allowlist, Read-Only Speaker Notes Strip & Public PC Wipe)', async ({ page }) => {
+    await page.keyboard.press('e');
+    await expect(page.locator('body')).toHaveClass(/edit-mode/);
+
+    const secOk = await page.evaluate(async () => {
+      // 1) Verify index.html <meta http-equiv="Content-Security-Policy"> is present and enforces script-src 'self'
+      const metaCsp = document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') || '';
+      const hasMetaCsp = metaCsp.includes("script-src 'self'") && metaCsp.includes("object-src 'none'") && metaCsp.includes("form-action 'none'");
+
+      // 2) Stored DOM-XSS via poisoned data-chart-json MUST be completely neutralized on import & chart re-render!
+      window.__chartXssFired = 0;
+      const poisonChartJson = JSON.stringify({
+        type: 'table',
+        title: 'XSS_TEST',
+        cellPadding: '7px;background:url(javascript:alert(1))"><img src=x onerror=window.__chartXssFired=1>',
+        tableBorder: { style: 'solid"><img src=x onerror=window.__chartXssFired=1>', width: 1, color: '#000"><script>window.__chartXssFired=1</script>' },
+        items: [{ label: 'A', value: 10, color: '#000"><img src=x onerror=window.__chartXssFired=1>' }],
+        tableHeaders: ['H1'],
+        tableRows: [['V1']],
+        cellStyles: { 'td-0-0': { bg: '#fff"><img src=x onerror=window.__chartXssFired=1>', color: 'red;background:url(https://evil.example/leak)' } },
+        colAligns: { '0': 'left"><img src=x onerror=window.__chartXssFired=1>' }
+      });
+      const poisonedStage = `<section class="slide active" data-slide="1"><div class="slide-card"><div class="ppt-chart-widget" data-chart-json='${poisonChartJson.replace(/'/g, '&#39;')}'></div><div class="ppt-interactive-widget" data-iw-type="before-after"><div class="iw-edit-bar"><button type="button" class="iw-ba-fill-btn" data-on-click="event.stopPropagation(); toggleBeforeAfterFillCard(this)">⤢ 카드 채우기</button></div></div></div></section>`;
+      const sanitized = sanitizeImportedStageHtml(poisonedStage);
+      const probe = document.createElement('div');
+      probe.innerHTML = sanitized;
+      const chartEl = probe.querySelector('.ppt-chart-widget');
+      const cleanedData = readChartData(chartEl);
+      const renderedHtml = renderChartWidgetInnerHtml(cleanedData);
+      const xssNeutralized = !renderedHtml.includes('onerror=') &&
+                             !renderedHtml.includes('<img') &&
+                             !renderedHtml.includes('javascript:') &&
+                             !renderedHtml.includes('evil.example') &&
+                             cleanedData.cellPadding === '7px 10px' &&
+                             cleanedData.tableBorder.style === 'solid' &&
+                             window.__chartXssFired === 0;
+
+      // 3) 50:50 toggleBeforeAfterFillCard button survives sanitizeImportedStageHtml allowlist!
+      const baBtnSurvived = Boolean(probe.querySelector('.iw-ba-fill-btn[data-on-click*="toggleBeforeAfterFillCard"]'));
+
+      // 4) Standalone HTML: SHA-256 script hashes match WebCrypto crypto.subtle.digest bit-for-bit + Read-Only strips data-speaker-notes!
+      slides[0].setAttribute('data-speaker-notes', 'TOP_SECRET_SPEAKER_SCRIPT_DO_NOT_LEAK');
+      const roHtml = buildSerializedStandaloneHTML(true);
+      const parsedRo = new DOMParser().parseFromString(roHtml, 'text/html');
+      const notesStrippedInRo = !roHtml.includes('TOP_SECRET_SPEAKER_SCRIPT_DO_NOT_LEAK') &&
+                                parsedRo.querySelectorAll('[data-speaker-notes]').length === 0;
+      const roCsp = parsedRo.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') || '';
+      const firstScriptTxt = parsedRo.querySelector('script[data-inlined-js]')?.textContent || '';
+      const subtleDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(firstScriptTxt));
+      const expectedB64 = btoa(String.fromCharCode(...new Uint8Array(subtleDigest)));
+      const syncHashMatchesWebCrypto = firstScriptTxt.length > 50 &&
+                                       computeSha256Base64Sync(firstScriptTxt) === expectedB64 &&
+                                       roCsp.includes(`'sha256-${expectedB64}'`);
+      slides[0].removeAttribute('data-speaker-notes');
+
+      // 5) Zip Bomb guard rejects forged ZIP claiming >500 entries
+      const fakeZip = new Uint8Array(22);
+      const dv = new DataView(fakeZip.buffer);
+      dv.setUint32(0, 0x06054b50, true); // EOCD signature
+      dv.setUint16(10, 600, true);       // totalEntries = 600 (> 500 limit)
+      let zipBombRejected = false;
+      try {
+        await extractZipEntriesFromBuffer(fakeZip.buffer);
+      } catch (zErr) {
+        zipBombRejected = String(zErr.message || '').includes('보안 상한');
+      }
+
+      // 6) Public PC full local data wipe clears localStorage & in-memory caches cleanly
+      localStorage.setItem('ppt_studio_shared_clipboard_v1', '{"test":1}');
+      await wipeAllLocalBrowserData(true);
+      const wipedClean = localStorage.getItem('ppt_studio_shared_clipboard_v1') === null &&
+                         Object.keys(getSavedProjectsMap()).length === 0 &&
+                         Object.keys(getPresetLibraryMap()).length === 0;
+
+      return { hasMetaCsp, xssNeutralized, baBtnSurvived, notesStrippedInRo, syncHashMatchesWebCrypto, zipBombRejected, wipedClean };
+    });
+
+    expect(secOk.hasMetaCsp).toBe(true);
+    expect(secOk.xssNeutralized).toBe(true);
+    expect(secOk.baBtnSurvived).toBe(true);
+    expect(secOk.notesStrippedInRo).toBe(true);
+    expect(secOk.syncHashMatchesWebCrypto).toBe(true);
+    expect(secOk.zipBombRejected).toBe(true);
+    expect(secOk.wipedClean).toBe(true);
+  });
 });

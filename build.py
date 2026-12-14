@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import base64
+import hashlib
 import json
 import os
 import re
@@ -673,6 +675,9 @@ def strip_js_comments_and_strings(code):
 
 def verify_strict_csp_compliance(html_str, js_files_map):
     doc = lxml_html.fromstring(html_str)
+    csp_metas = doc.xpath('//meta[@http-equiv="Content-Security-Policy"]/@content')
+    if not csp_metas or "script-src 'self'" not in csp_metas[0]:
+        raise RuntimeError("CSP 위반: index.html에 Strict-CSP <meta http-equiv='Content-Security-Policy'> 태그가 누락되었습니다.")
     for raw_on in ["onclick", "oninput", "onchange", "onmousedown", "onkeydown", "onblur", "ondragstart", "ondragover", "ondragleave", "ondrop"]:
         found = doc.xpath(f"//*[@{raw_on}]")
         if found:
@@ -780,6 +785,8 @@ def build_standalone():
     standalone_html = re.sub(r'<link\b[^>]*rel="(?:manifest|icon|apple-touch-icon)"[^>]*>\s*', "", html)
     standalone_html = re.sub(r'<link\b[^>]*rel="stylesheet"[^>]*>', replace_css, standalone_html)
 
+    inlined_script_hashes = []
+
     def replace_js(match):
         rel_path = match.group(1)
         if rel_path == "js/bundle-data.js":
@@ -790,9 +797,21 @@ def build_standalone():
         with open(full_path, "r", encoding="utf-8") as jf:
             js_content = jf.read()
         safe_js = js_content.replace("</script>", "<\\/script>").replace("</SCRIPT>", "<\\/SCRIPT>")
-        return f'<script data-inlined-js="{rel_path}">' + "\n" + safe_js + "\n" + "</script>"
+        inner_body = "\n" + safe_js + "\n"
+        h_b64 = base64.b64encode(hashlib.sha256(inner_body.encode("utf-8")).digest()).decode("ascii")
+        inlined_script_hashes.append(f"'sha256-{h_b64}'")
+        return f'<script data-inlined-js="{rel_path}">' + inner_body + "</script>"
 
     standalone_html = re.sub(r'<script\b[^>]*src="(js/[^"]+)"[^>]*>\s*</script>', replace_js, standalone_html)
+    if inlined_script_hashes:
+        hashes_directive = "script-src 'self' " + " ".join(inlined_script_hashes)
+        standalone_html = re.sub(
+            r'(<meta\s+http-equiv="Content-Security-Policy"\s+content="[^"]*?)script-src\s+[^;"]+',
+            lambda m: m.group(1) + hashes_directive,
+            standalone_html,
+            count=1,
+            flags=re.I,
+        )
     with open(OUTPUT_PATH, "w", encoding="utf-8") as out:
         out.write(standalone_html)
     size_kb = os.path.getsize(OUTPUT_PATH) / 1024
@@ -849,7 +868,9 @@ REQUIRED_PACKAGE_FILES = [
     ".github/workflows/deploy-pages.yml",
 ]
 
-def create_verified_release_zip(out_dir="/mnt/data"):
+def create_verified_release_zip(out_dir=None):
+    if out_dir is None:
+        out_dir = os.path.dirname(BASE_DIR) or "."
     build_standalone()
     with open(os.path.join(BASE_DIR, "docs", "PROJECT_GUIDE.md"), "r", encoding="utf-8") as gf:
         m = re.search(r"`(v\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]+)?)`", gf.read())
@@ -898,6 +919,7 @@ if __name__ == "__main__":
     if "--test" in sys.argv:
         run_automated_verification_suite()
     elif "--package" in sys.argv:
-        create_verified_release_zip()
+        out_arg = sys.argv[sys.argv.index("--out-dir") + 1] if "--out-dir" in sys.argv and sys.argv.index("--out-dir") + 1 < len(sys.argv) else None
+        create_verified_release_zip(out_arg)
     else:
         build_standalone()
